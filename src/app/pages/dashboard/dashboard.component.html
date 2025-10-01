@@ -1,0 +1,106 @@
+<div class="wrap">
+  <h1>📈 QQQ Relative Performance & Weekly Comparison Dashboard</h1>
+  <p class="sub">Based on the last {{form.value.lookback}} weeks of returns. If relative performance ≤ {{form.value.underLimit}} pp vs QQQ, <strong>SELL</strong>.</p>
+
+
+  <div class="panel">
+    <label>
+      <span>Tickers (콤마 구분)</span>
+      <input [(ngModel)]="inputTickers" placeholder="AAPL,MSFT,...,QQQ" />
+    </label>
+
+  <!-- ✅ Reactive Form -->
+  <form [formGroup]="form" class="panel">
+    <label>
+      <span>Lookback (주)</span>
+      <!-- ❌ [(ngModel)] -> ✅ formControlName -->
+      <input type="number" formControlName="lookback" min="1" step="1" />
+    </label>
+
+    <label>
+      <span>언더퍼폼 임계값(%p)</span>
+      <!-- ❌ [(ngModel)] -> ✅ formControlName -->
+      <input type="number" formControlName="underLimit" step="0.1" />
+    </label>
+
+    <label>
+    <span>아웃퍼폼 임계값(%p)</span>
+    <input type="number" formControlName="overLimit" />
+  </label>
+<div style="padding-left: 12px;">
+    <button type="button" (click)="run()" [disabled]="loading">
+      <span *ngIf="loading" class="btn-spin"></span>
+      {{ loading ? '불러오는 중...' : '데이터 불러오기!' }}
+    </button>
+</div>
+  </form>
+  </div>
+
+    <div *ngIf="loading" class="loading">
+      <span class="spinner"></span> {{ loadingMsg }}
+    </div>
+
+
+<div *ngIf="!loading && error" class="error">{{ error }}</div>
+
+  <div class="table-wrap" *ngIf="rows.length">
+    <!-- <table>
+      <thead>
+        <tr>
+          <th>Ticker</th>
+          <th>Last Date</th>
+          <th>Stock Ret ({{ form.value.lookback }}w)</th>
+        <th>QQQ Ret ({{ form.value.lookback }}w)</th>
+          <th>Rel Perf (pp)</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let r of rows">
+          <td><strong>{{ r.ticker }}</strong></td>
+          <td>{{ r.lastDate }}</td>
+          <td [class.text-up]="(r.stockRet ?? 0) >= 0" [class.text-down]="(r.stockRet ?? 0) < 0">
+            {{ r.stockRet === null ? '—' : (r.stockRet | number:'1.2-2') + '%' }}
+          </td>
+          <td [class.text-up]="(r.qqqRet ?? 0) >= 0" [class.text-down]="(r.qqqRet ?? 0) < 0">
+            {{ r.qqqRet === null ? '—' : (r.qqqRet | number:'1.2-2') + '%' }}
+          </td>
+          <td [class]="relClass(r.relPerf)">
+            {{ r.relPerf === null ? '—' : (r.relPerf | number:'1.2-2') + ' %p' }}
+          </td>
+          <td><span [class]="badgeClass(r.action)">{{ r.action }}</span></td>
+        </tr>
+      </tbody>
+    </table> -->
+
+    <table class="table">
+    <thead>
+      <tr>
+        <th>Ticker</th>
+        <th>Last Date</th>
+        <th>Prev Price</th>   <!-- ← 추가 -->
+        <th>Curr Price</th>   <!-- ← 추가 -->
+        <th>Stock Ret ({{ form.value.lookback }}w)</th>
+        <th>QQQ Ret ({{ form.value.lookback }}w)</th>
+        <th>Rel Perf (pp)</th>
+        <th>Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr *ngFor="let r of rows">
+        <td>{{ r.ticker }}</td>
+        <td>{{ r.lastDate }}</td>
+        <td>${{ r.prevPrice | number:'1.2-2' }}</td>   <!-- ← 추가 -->
+        <td>${{ r.currPrice | number:'1.2-2' }}</td>   <!-- ← 추가 -->
+        <td class="{{ relClass(r.stockRet) }}">{{ r.stockRet ?? 'N/A' }}%</td>
+        <td class="{{ relClass(r.qqqRet)   }}">{{ r.qqqRet   ?? 'N/A' }}%</td>
+        <td class="{{ relClass(r.relPerf)  }}">{{ r.relPerf  ?? 'N/A' }}%p</td>
+        <td><span [class]="badgeClass(r.action)">{{ r.action }}</span></td>
+      </tr>
+    </tbody>
+    </table>
+
+  </div>
+
+  <p class="note">※ 참고용 도구이며, 세금·수수료·리스크는 본인 책임입니다.</p>
+</div>

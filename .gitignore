@@ -1,0 +1,66 @@
+# --- Node / npm ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# --- Build outputs ---
+dist/
+build/
+tmp/
+temp/
+out/
+coverage/
+
+# --- Angular / tooling ---
+.angular/
+.angular/cache/
+.cache/
+.sass-cache/
+.parcel-cache/
+
+# --- Environment & secrets ---
+.env
+.env.*.local
+*.local.env
+# 로컬 전용 환경 파일은 커밋 금지 (API 키 노출 방지)
+src/environments/environment.local.ts
+src/environments/environment.*.local.ts
+
+# 만약 환경 파일에 실제 키를 넣는다면(권장X) 아래처럼 ignore 고려
+# src/environments/environment.ts
+# src/environments/environment.prod.ts
+
+# --- IDE / OS ---
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log
+logs/
+*.pid
+*.seed
+*.pid.lock
+
+# --- Misc ---
+*.tgz
+*.zip
+*.tar
+*.gz
+*.orig
+*.rej
+
+# --- Tests ---
+.jest/
+.nyc_output/
