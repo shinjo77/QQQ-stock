@@ -22,6 +22,7 @@ export const environment = {
   DEFAULT_RANGE: '2mo',       // 주봉 비교 기간
   DEFAULT_INTERVAL: '1wk',   // 주봉
   LOOKBACK_WEEKS: 4,        // 최근 52주 수익률
+  CONTROLBACK_WEEKS: 1,        // 최근 52주 수익률
   UNDERPERFORM_LIMIT: -10,    // QQQ 대비 -10%p면 SELL
   OUTPERFORM_LIMIT: 5       // %p 이상이면 BUY
  };

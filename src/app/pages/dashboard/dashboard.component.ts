@@ -3,11 +3,10 @@ import { FormBuilder, FormGroup } from '@angular/forms';
 import { StockService } from '../../core/stock.service';
 import { environment } from '../../../environments/environment';
 import { finalize, debounceTime, distinctUntilChanged, map, concatMap, delay as rxDelay, toArray } from 'rxjs/operators';
-import { from } from 'rxjs';// dashboard.component.ts
-import { Row } from '../../core/models'; // ← 로컬 Row 타입 제거하고 이걸로 통일
+import { from } from 'rxjs';
+import { Row } from '../../core/models';
 
-
-// (RxJS 7 이상이면 'rxjs'에서도 가져올 수 있지만 operators가 안전)
+// 원시 데이터 형태(주 단위 날짜/종가 시퀀스)
 type Raw = { dates: Date[]; closes: number[] };
 
 @Component({
@@ -16,140 +15,283 @@ type Raw = { dates: Date[]; closes: number[] };
   styleUrls: ['./dashboard.component.scss']
 })
 export class DashboardComponent {
+  /** ===== 화면 상태 ===== */
   form: FormGroup;
   rows: Row[] = [];
   inputTickers = 'AAPL,MSFT,NVDA,TSLA,TEAM,CPNG,FLKR,PLUG,CHAT';
-  // inputTickers = 'PLUG';
-  lookback = environment.LOOKBACK_WEEKS;
-  underLimit = environment.UNDERPERFORM_LIMIT;
-
   loading = false;
-  loadingMsg = '';   // ✅ 추가
+  loadingMsg = '';
   error = '';
 
-  /** ✅ 원시 데이터 캐시 (한 번만 받아 두고 재계산에 사용) */
-  private cache = new Map<string, Raw>();
-  private qqq = 'QQQ';
+  /** ===== 계산 파라미터 기본값 ===== */
+  lookback = environment.LOOKBACK_WEEKS;           // 상대수익 산정용 기간(주)
+  underLimit = environment.UNDERPERFORM_LIMIT;     // 언더퍼폼 임계값(%p)
+  loopControlWeek = environment.CONTROLBACK_WEEKS; // 컨트롤백용 기간(주)
 
-  cdr: ChangeDetectorRef;
+  /** ===== 내부 상태 ===== */
+  private priceCache = new Map<string, Raw>();     // 티커별 주간 데이터 캐시
+  private readonly BENCHMARK_TICKER = 'QQQ';       // 벤치마크 티커
 
-  constructor(private fb: FormBuilder, private stock: StockService, cdr: ChangeDetectorRef) {
-    this.cdr = cdr;
+  constructor(
+    private fb: FormBuilder,
+    private stock: StockService,
+    private cdr: ChangeDetectorRef
+  ) {
+    // 폼(설정) 초기화
     this.form = this.fb.group({
-      lookback: [4],       // 주
-      underLimit: [-8],    // %p
-      overLimit: [5],       // %p
+      lookback: [4],     // 최근 4주 기준
+      loopControlWeek: [this.lookback - this.loopControlWeek],     // 최근 lookback - loopControlWeek 주 기준
+      underLimit: [-8],  // 벤치마크 대비 -8%p 이하면 SELL
+      overLimit: [5],    // 벤치마크 대비 +5%p 이상이면 BUY
     });
 
-      this.form.valueChanges
-        .pipe(
-          debounceTime(120),
-          map(v => [Number(v.lookback)||1, Number(v.underLimit)||0, Number(v.overLimit)||0] as [number, number, number]),
-          distinctUntilChanged((a, b) => a[0]===b[0] && a[1]===b[1] && a[2]===b[2])
+    // 폼 값이 바뀌면 테이블 재계산
+    this.form.valueChanges
+      .pipe(
+        debounceTime(120),
+        map(v => [
+          Number(v.lookback)   || 1,
+          Number(v.loopControlWeek) || 1,
+          Number(v.underLimit) || 0,
+          Number(v.overLimit)  || 0
+        ] as [number, number, number, number]),
+        // lookback/under/over 세 값이 모두 같을 때만 무시
+        distinctUntilChanged((prev, curr) =>
+          prev[0] === curr[0] && prev[1] === curr[1] && prev[2] === curr[2] && prev[3] === curr[3]
         )
-        .subscribe(([lb, ul, ol]) => this.recompute(lb, ul, ol));   // ← overLimit까지 전달
-
+      )
+      .subscribe(([lookbackWeeks, loopControlWeeks, underLimitPp, overLimitPp]) => {
+        this.recomputeTable(lookbackWeeks, loopControlWeeks, underLimitPp, overLimitPp);
+      });
   }
-run() {
-  this.error = '';
-  this.loading = true;
-  this.loadingMsg = '데이터 준비 중...';
-  this.rows = [];
-  this.cdr.detectChanges();
 
-  const list = this.inputTickers.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
-  const { lookback, underLimit, overLimit } = this.form.value;
-  const lb = Number(lookback)   || 4;
-  const ul = Number(underLimit) || -8;
-  const ov = Number(overLimit)  || 5;
+  /** 데이터 가져와서 캐시에 넣고, 캐시 기반으로 표 계산 */
+  run() {
+    this.error = '';
+    this.loading = true;
+    this.loadingMsg = '데이터 준비 중...';
+    this.rows = [];
+    this.cdr.detectChanges();
 
-  // sequential로 ticker별 호출
-  from([...list, this.qqq]).pipe(
-    concatMap((t, i) => {
-      this.loadingMsg = `${t} 데이터를 받아오는 중입니다…`; // ✅ ticker별 메시지 갱신
-      this.cdr.detectChanges();
-      return this.stock.fetchWeekly(t).pipe(rxDelay(i*800));
-    }),
-    toArray(),
-    finalize(() => {
-      this.loading = false;
-      this.loadingMsg = '';
-      this.cdr.detectChanges();
-    })
-  ).subscribe({
-    next: raws => {
-      [...list, this.qqq].forEach((t,i)=>this.cache.set(t, raws[i]));
-      this.recompute(lb, ul, ov);
-    },
-    error: e => { this.error = e?.message || '에러 발생'; }
-  });
+    // 1) 입력 티커 정규화
+    const userTickers = this.inputTickers
+      .split(',')
+      .map(s => s.trim().toUpperCase())
+      .filter(Boolean);
 
-  // ✅ QQQ 포함한 유니크 목록
-  const listWithQQQ = Array.from(new Set([...list, this.qqq]));
+    // 2) 벤치마크(QQQ)를 포함해 유니크 목록 구성
+    const tickersWithBenchmark = Array.from(new Set([...userTickers, this.BENCHMARK_TICKER]));
 
-  // ✅ 티커당 1번씩만 호출(429 회피용 순차 + 지연), 모두 받은 뒤 캐시로만 계산
-  from(listWithQQQ).pipe(
-    concatMap((t, i) => this.stock.fetchWeekly(t).pipe(rxDelay(i * 600))),
-    toArray(),
-    finalize(() => this.loading = false)
-  ).subscribe({
-    next: (raws: Raw[]) => {
-      // 캐시 채우기
-      listWithQQQ.forEach((t, i) => this.cache.set(t, raws[i]));
-      // 캐시만으로 테이블 계산
-      this.recompute(lb, ul, ov);
-    },
-    error: (e) => { this.error = e?.message || '에러 발생'; }
-  });
-}
+    // 3) 폼값을 숫자로 안전 변환
+    const { lookback, loopControlWeek, underLimit, overLimit } = this.form.value;
+    const lookbackWeeks = Number(lookback)   || 4;
+    const loopControlWeeks = Number(lookbackWeeks - loopControlWeek) || 1;
+    const underLimitPp  = Number(underLimit) || -8;
+    const overLimitPp   = Number(overLimit)  || 5;
 
-private recompute(lookback: number, underLimit: number, overLimit: number) {
-  if (!this.cache.size) return;
-  const q = this.cache.get(this.qqq);
-  if (!q) return;
+    // 4) 티커별로 순차 호출(429 회피용), 모두 받은 후 캐시 채우고 재계산
+    from(tickersWithBenchmark).pipe(
+      concatMap((ticker, idx) => {
+        this.loadingMsg = `${ticker} 데이터를 받아오는 중입니다…`;
+        this.cdr.detectChanges();
+        return this.stock.fetchWeekly(ticker).pipe(rxDelay(idx * 700)); // 살짝 간격
+      }),
+      toArray(),
+      finalize(() => {
+        this.loading = false;
+        this.loadingMsg = '';
+        this.cdr.detectChanges();
+      })
+    ).subscribe({
+      next: (rawSeriesList: Raw[]) => {
+        // 캐시 채우기
+        tickersWithBenchmark.forEach((ticker, i) => {
+          this.priceCache.set(ticker, rawSeriesList[i]);
+        });
+        // 캐시만 가지고 표 재계산
+        this.recomputeTable(lookbackWeeks, loopControlWeeks, underLimitPp, overLimitPp);
+      },
+      error: (e) => {
+        this.error = e?.message || '에러 발생';
+      }
+    });
+  }
 
-  const qqqRet = this.stock.calcWindowReturn(q.closes, lookback);
+  /** 캐시된 가격 시퀀스를 바탕으로 표 데이터(Row[]) 계산 */
+  // private recomputeTable(lookbackWeeks: number, loopControlWeeks: number, underLimitPp: number, overLimitPp: number) {
+  //   if (!this.priceCache.size) return;
 
-  const tickers = Array.from(this.cache.keys())
-    .sort((a,b) => a === this.qqq ? -1 : (b === this.qqq ? 1 : a.localeCompare(b)));
+  //   // 벤치마크(예: QQQ) 수익률 계산
+  //   const benchmarkSeries = this.priceCache.get(this.BENCHMARK_TICKER);
+  //   if (!benchmarkSeries) return;
 
-  this.rows = tickers.map(t => {
-    const d = this.cache.get(t)!;
-    const end = d.closes.length - 1;
-    const start = Math.max(0, end - lookback);
+  //   const benchmarkReturn = this.stock.calcWindowReturn(benchmarkSeries.closes, lookbackWeeks);
 
-    const p0 = d.closes[start];
-    const pt = d.closes[end];
+  //   // 벤치마크를 항상 첫 행으로 보여주고, 나머지는 알파벳 정렬
+  //   const orderedTickers = Array.from(this.priceCache.keys())
+  //     .sort((a, b) =>
+  //       a === this.BENCHMARK_TICKER ? -1 : (b === this.BENCHMARK_TICKER ? 1 : a.localeCompare(b))
+  //     );
 
-    const stockRet = this.stock.calcWindowReturn(d.closes, lookback);
-    const { relPerf, action } = this.stock.decide(stockRet, qqqRet, underLimit, overLimit);
+  //   this.rows = orderedTickers.map(ticker => {
+  //     const series = this.priceCache.get(ticker)!;
 
-    const last = d.dates.length ? d.dates[d.dates.length - 1].toISOString().slice(0,10) : '';
+  //     // 윈도우(lookback) 구간의 시작/끝 인덱스
+  //     const endIdx = series.closes.length - 1;               // 최근 주
+  //     const startIdx = Math.max(0, endIdx - lookbackWeeks);  // lookback 주 전(부족하면 0)
+
+  //     // 시작/끝 종가
+  //     const startPriceRaw = series.closes[startIdx];
+  //     const endPriceRaw = series.closes[endIdx];
+
+  //     // 윈도우 수익률(해당 티커)
+  //     const stockReturn = this.stock.calcWindowReturn(series.closes, lookbackWeeks);
+
+  //     // 벤치마크 대비 상대성과 + 액션(BUY/HOLD/SELL) 결정
+  //     const { relPerf, action } = this.stock.decide(
+  //       stockReturn,
+  //       benchmarkReturn,
+  //       underLimitPp,
+  //       overLimitPp
+  //     );
+
+  //     // 최신 데이터 날짜(YYYY-MM-DD)
+  //     const lastDateIso =
+  //       series.dates.length
+  //         ? series.dates[series.dates.length - 1].toISOString().slice(0, 10)
+  //         : '';
+
+  //     // 숫자 안전 포맷(소수 둘째 자리 반올림)
+  //     const startPrice = Number.isFinite(startPriceRaw) ? Number(startPriceRaw.toFixed(2)) : null;
+  //     const endPrice   = Number.isFinite(endPriceRaw)   ? Number(endPriceRaw.toFixed(2))   : null;
+
+  //     return {
+  //       ticker,
+  //       lastDate: lastDateIso,
+  //       stockRet: stockReturn   != null ? Number(stockReturn.toFixed(2))   : null,
+  //       qqqRet:   benchmarkReturn != null ? Number(benchmarkReturn.toFixed(2)) : null,
+  //       relPerf,
+  //       action,
+
+  //       // ✅ 용어를 명확히: prevPrice = "윈도우 시작 가격", currPrice = "최근 가격"
+  //       prevPrice: startPrice,   // lookback 구간의 시작 시점 종가
+  //       currPrice: endPrice      // 가장 최근 주 종가
+  //     } as Row;
+  //   });
+  // }
+
+  private recomputeTable(
+  lookbackWeeks: number,
+  loopControlWeeks: number,
+  underLimitPp: number,
+  overLimitPp: number
+) {
+  if (!this.priceCache.size) return;
+
+  const benchmarkSeries = this.priceCache.get(this.BENCHMARK_TICKER);
+  if (!benchmarkSeries) return;
+
+  // 벤치마크: 긴 구간/짧은 구간 수익률
+  const benchmarkReturnLong  = this.stock.calcWindowReturn(benchmarkSeries.closes, lookbackWeeks);
+  const benchmarkReturnShort = this.stock.calcWindowReturn(benchmarkSeries.closes, Math.max(1, loopControlWeeks));
+
+  const orderedTickers = Array.from(this.priceCache.keys())
+    .sort((a, b) =>
+      a === this.BENCHMARK_TICKER ? -1 : (b === this.BENCHMARK_TICKER ? 1 : a.localeCompare(b))
+    );
+
+  this.rows = orderedTickers.map(ticker => {
+    const series = this.priceCache.get(ticker)!;
+
+    // 인덱스
+    const endIdx   = series.closes.length - 1;
+    const startIdx = Math.max(0, endIdx - lookbackWeeks);
+
+    // 시작/끝 가격
+    const startPriceRaw = series.closes[startIdx];
+    const endPriceRaw   = series.closes[endIdx];
+
+    // 긴 구간/짧은 구간 수익률(티커)
+    const stockReturnLong  = this.stock.calcWindowReturn(series.closes, lookbackWeeks);
+    const stockReturnShort = this.stock.calcWindowReturn(series.closes, Math.max(1, loopControlWeeks));
+
+    // 상대성: 티커 - 벤치마크
+    const relPerfLong  = (stockReturnLong  != null && benchmarkReturnLong  != null)
+      ? Number((stockReturnLong  - benchmarkReturnLong ).toFixed(2))
+      : null;
+
+    const relPerfShort = (stockReturnShort != null && benchmarkReturnShort != null)
+      ? Number((stockReturnShort - benchmarkReturnShort).toFixed(2))
+      : null;
+
+    // 최종 액션: 두 구간 판단이 일치할 때만 확정
+    const finalAction = this.decideWithConfirm(relPerfLong, relPerfShort, underLimitPp, overLimitPp);
+
+    // 마지막 날짜
+    const lastDateIso =
+      series.dates.length
+        ? series.dates[series.dates.length - 1].toISOString().slice(0, 10)
+        : '';
+
+    // 출력용 반올림
+    const startPrice = Number.isFinite(startPriceRaw) ? Number(startPriceRaw.toFixed(2)) : null;
+    const endPrice   = Number.isFinite(endPriceRaw)   ? Number(endPriceRaw.toFixed(2))   : null;
 
     return {
-      ticker: t,
-      lastDate: last,
-      stockRet: stockRet != null ? Number(stockRet.toFixed(2)) : null,
-      qqqRet:   qqqRet   != null ? Number(qqqRet.toFixed(2))   : null,
-      relPerf,
-      action,
-      prevPrice: Number.isFinite(p0) ? Number(p0.toFixed(2)) : null, // ← 전가격
-      currPrice: Number.isFinite(pt) ? Number(pt.toFixed(2)) : null  // ← 현가격
+      ticker,
+      lastDate: lastDateIso,
+      stockRet: stockReturnLong != null ? Number(stockReturnLong.toFixed(2)) : null,
+      stockRetShort: stockReturnShort != null ? Number(stockReturnShort.toFixed(2)) : null,
+      qqqRet:   benchmarkReturnLong  != null ? Number(benchmarkReturnLong.toFixed(2)) : null,
+      relPerf:  relPerfLong, // 표에는 "긴 구간 상대성"을 계속 보여줌
+      action:   finalAction,
+      prevPrice: startPrice,
+      currPrice: endPrice
     } as Row;
   });
 }
 
-badgeClass(action: Row['action']) {
-  if (action === 'SELL') return 'badge badge-sell';
-  if (action === 'BUY')  return 'badge badge-buy';
-  if (action === 'HOLD') return 'badge badge-hold';
-  return 'badge';
-}
 
-  relClass(v: number | null) {
-    if (v == null) return '';
-    const ul = Number(this.form.value.underLimit) || 0;  // ✅ 폼 값 사용
-    return v <= ul ? 'text-sell' : (v >= 0 ? 'text-up' : 'text-down');
+  /** 액션 뱃지용 CSS 클래스 */
+  badgeClass(action: Row['action']) {
+    if (action === 'SELL') return 'badge badge-sell';
+    if (action === 'BUY')  return 'badge badge-buy';
+    if (action === 'HOLD') return 'badge badge-hold';
+    return 'badge';
   }
+
+  /** 상대성과 텍스트 색상 */
+  relClass(relPerf: number | null) {
+    if (relPerf == null) return '';
+    const ul = Number(this.form.value.underLimit) || 0;
+    return relPerf <= ul ? 'text-sell' : (relPerf >= 0 ? 'text-up' : 'text-down');
+  }
+
+    /** 기본 decide 결과와 짧은 구간(decide) 결과가 같을 때만 확정 */
+  private decideWithConfirm(
+    longRelPerf: number | null,
+    shortRelPerf: number | null,
+    underLimitPp: number,
+    overLimitPp: number
+  ): Row['action'] {
+    const longAction  = this.pickAction(longRelPerf,  underLimitPp, overLimitPp);
+    const shortAction = this.pickAction(shortRelPerf, underLimitPp, overLimitPp);
+
+    // 둘 다 유효하고 동일하면 확정, 아니면 HOLD
+    if (longAction && shortAction && longAction === shortAction) return longAction;
+    return 'HOLD';
+  }
+
+  /** 상대성과 임계값으로 BUY/HOLD/SELL 1회 판단 */
+  private pickAction(
+    relPerf: number | null,
+    underLimitPp: number,
+    overLimitPp: number
+  ): Row['action'] | null {
+    if (relPerf == null) return null;
+    if (relPerf >= overLimitPp) return 'BUY';
+    if (relPerf <= underLimitPp) return 'SELL';
+    return 'HOLD';
+}
 
 }

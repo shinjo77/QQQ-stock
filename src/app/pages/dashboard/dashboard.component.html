@@ -18,6 +18,12 @@
     </label>
 
     <label>
+      <span>Control (주)</span>
+      <!-- ❌ [(ngModel)] -> ✅ formControlName -->
+      <input type="number" formControlName="loopControlWeek" min="1" step="1" />
+    </label>
+
+    <label>
       <span>언더퍼폼 임계값(%p)</span>
       <!-- ❌ [(ngModel)] -> ✅ formControlName -->
       <input type="number" formControlName="underLimit" step="0.1" />
@@ -81,6 +87,7 @@
         <th>Prev Price</th>   <!-- ← 추가 -->
         <th>Curr Price</th>   <!-- ← 추가 -->
         <th>Stock Ret ({{ form.value.lookback }}w)</th>
+        <th>Stock Ret Short ({{ form.value.loopControlWeek }}w)</th>
         <th>QQQ Ret ({{ form.value.lookback }}w)</th>
         <th>Rel Perf (pp)</th>
         <th>Action</th>
@@ -93,6 +100,7 @@
         <td>${{ r.prevPrice | number:'1.2-2' }}</td>   <!-- ← 추가 -->
         <td>${{ r.currPrice | number:'1.2-2' }}</td>   <!-- ← 추가 -->
         <td class="{{ relClass(r.stockRet) }}">{{ r.stockRet ?? 'N/A' }}%</td>
+        <td class="{{ relClass(r.stockRetShort) }}">{{ r.stockRetShort ?? 'N/A' }}%</td>
         <td class="{{ relClass(r.qqqRet)   }}">{{ r.qqqRet   ?? 'N/A' }}%</td>
         <td class="{{ relClass(r.relPerf)  }}">{{ r.relPerf  ?? 'N/A' }}%p</td>
         <td><span [class]="badgeClass(r.action)">{{ r.action }}</span></td>
